@@ -9,13 +9,8 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// Ensure admin is authenticated
-if (!isset($_SESSION['admin_id'])) {
-    header('Location: login.php?msg=unauthorized');
-    exit;
-}
-
 require_once __DIR__ . '/includes/db.php';
+require_once __DIR__ . '/includes/integrations.php';
 date_default_timezone_set('Asia/Dhaka');
 
 $booking_id  = intval($_GET['booking_id'] ?? $_GET['id'] ?? 0);
@@ -118,6 +113,8 @@ if (!$booking && $customer_id > 0) {
 
 // If neither found, display clean error
 if (!$booking && !$customer) {
+    $return_url = isset($_SESSION['admin_id']) ? 'dashboard.php#view-earnings' : '../index.php';
+    $return_text = isset($_SESSION['admin_id']) ? 'Return to Payments & Earnings' : 'Return to Eco Divine Resort';
     ?>
     <!DOCTYPE html>
     <html lang="en">
@@ -134,8 +131,8 @@ if (!$booking && !$customer) {
         </div>
         <h4 class="fw-bold text-dark">Invoice Record Not Found</h4>
         <p class="text-muted small mb-4">No matching booking or customer payment record was found for the specified ID.</p>
-        <a href="dashboard.php#view-earnings" class="btn btn-success rounded-pill px-4">
-          <i class="fa-solid fa-arrow-left me-1"></i> Return to Payments & Earnings
+        <a href="<?= htmlspecialchars($return_url) ?>" class="btn btn-success rounded-pill px-4">
+          <i class="fa-solid fa-arrow-left me-1"></i> <?= htmlspecialchars($return_text) ?>
         </a>
       </div>
     </body>
@@ -158,6 +155,84 @@ $payment_method= $booking['payment_method'] ?? $customer['payment_method'] ?? 'C
 $notes         = $booking['notes'] ?? $customer['notes'] ?? '';
 $created_date  = $booking['created_at'] ?? $customer['created_at'] ?? date('Y-m-d H:i:s');
 $staff_handler = $booking['staff_name'] ?? 'Authorized Staff';
+
+// Authorization Check (Admin Session OR Signed Token OR Verified Mobile)
+$is_admin = isset($_SESSION['admin_id']);
+$token = trim($_GET['token'] ?? '');
+$target_auth_id = ($booking_id > 0) ? $booking_id : ($customer_id > 0 ? $customer_id : intval($booking['id'] ?? $customer['id'] ?? 0));
+$session_auth_key = 'invoice_auth_' . $target_auth_id;
+$is_session_auth = !empty($_SESSION[$session_auth_key]);
+$is_token_valid = verifyInvoiceToken($target_auth_id, $guest_phone, $token);
+
+$auth_error = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['verify_phone'])) {
+    $input_phone = preg_replace('/[^0-9]/', '', $_POST['verify_phone'] ?? '');
+    $clean_guest_phone = preg_replace('/[^0-9]/', '', $guest_phone);
+    if (!empty($clean_guest_phone) && !empty($input_phone) && (
+        $input_phone === $clean_guest_phone ||
+        (strlen($input_phone) >= 4 && str_ends_with($clean_guest_phone, $input_phone)) ||
+        str_ends_with($input_phone, $clean_guest_phone)
+    )) {
+        $_SESSION[$session_auth_key] = true;
+        $is_session_auth = true;
+    } else {
+        $auth_error = 'The mobile number provided does not match this reservation record. Please verify and try again.';
+    }
+}
+
+$is_authorized = $is_admin || $is_token_valid || $is_session_auth;
+
+if (!$is_authorized) {
+    ?>
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Security Verification &bull; Eco Divine Resort</title>
+      <link rel="icon" href="../favicon.png">
+      <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+      <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+      <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+      <style>
+        body { font-family: 'Poppins', sans-serif; background-color: #f1f5f9; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+        .verify-card { background: #ffffff; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.06); max-width: 440px; width: 100%; padding: 36px 30px; border: 1px solid #e2e8f0; }
+      </style>
+    </head>
+    <body>
+      <div class="verify-card text-center">
+        <div class="mb-3">
+          <img src="../favicon.png" alt="Eco Divine" style="width: 52px; height: 52px; object-fit: contain;">
+        </div>
+        <h4 class="fw-bold text-dark mb-1">Invoice Verification</h4>
+        <p class="text-muted small mb-4">To view or download your official invoice receipt, please enter the mobile number used during your booking.</p>
+        <?php if (!empty($auth_error)): ?>
+          <div class="alert alert-danger py-2 px-3 small rounded-3 mb-3 text-start">
+            <i class="fa-solid fa-circle-exclamation me-1"></i> <?= htmlspecialchars($auth_error) ?>
+          </div>
+        <?php endif; ?>
+        <form method="POST" action="">
+          <div class="mb-3 text-start">
+            <label class="form-label small fw-semibold text-muted">Customer Mobile Number</label>
+            <div class="input-group">
+              <span class="input-group-text bg-light text-muted border-end-0"><i class="fa-solid fa-phone"></i></span>
+              <input type="tel" name="verify_phone" class="form-control border-start-0" placeholder="e.g. 01812345678" required autofocus>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-success w-100 rounded-pill py-2 fw-semibold shadow-sm">
+            <i class="fa-solid fa-shield-halved me-1"></i> Verify &amp; View Invoice
+          </button>
+        </form>
+        <div class="mt-4 pt-3 border-top text-muted small">
+          Need assistance? Call reception: <a href="tel:+8801817838383" class="text-success fw-semibold text-decoration-none">+880 1817-838383</a>
+        </div>
+      </div>
+    </body>
+    </html>
+    <?php
+    exit;
+}
+
 
 // Determine Invoice Ref
 $invoice_code = '';
@@ -194,6 +269,7 @@ if (!empty($cottages)) {
 $cottage_summary_str = implode(', ', $cottage_title_list);
 
 $autoprint = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
+$autoDownload = isset($_GET['download']) && $_GET['download'] == '1';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -342,10 +418,17 @@ $autoprint = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
     <div class="container-fluid d-flex align-items-center justify-content-between flex-wrap gap-2">
       
       <div class="d-flex align-items-center gap-3">
-        <a href="dashboard.php#view-earnings" class="btn btn-outline-secondary rounded-pill px-3 py-1 btn-sm d-flex align-items-center gap-2">
-          <i class="fa-solid fa-arrow-left"></i>
-          <span>Dashboard</span>
-        </a>
+        <?php if ($is_admin): ?>
+          <a href="dashboard.php#view-earnings" class="btn btn-outline-secondary rounded-pill px-3 py-1 btn-sm d-flex align-items-center gap-2">
+            <i class="fa-solid fa-arrow-left"></i>
+            <span>Dashboard</span>
+          </a>
+        <?php else: ?>
+          <a href="../index.php" class="btn btn-outline-secondary rounded-pill px-3 py-1 btn-sm d-flex align-items-center gap-2">
+            <i class="fa-solid fa-house"></i>
+            <span>Resort Home</span>
+          </a>
+        <?php endif; ?>
         <div class="d-flex align-items-center gap-2">
           <span class="fw-bold text-dark fs-6"><?= htmlspecialchars($invoice_code) ?></span>
           <?php if ($is_fully_paid): ?>
@@ -364,9 +447,13 @@ $autoprint = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
         <button type="button" class="btn btn-outline-secondary rounded-pill px-3 py-1 btn-sm d-flex align-items-center gap-1" onclick="window.close()">
           <i class="fa-solid fa-xmark"></i> Close
         </button>
-        <button type="button" class="btn btn-success rounded-pill px-4 py-1 btn-sm fw-bold shadow-sm d-flex align-items-center gap-2" onclick="window.print()">
+        <button type="button" class="btn btn-outline-secondary rounded-pill px-3 py-1 btn-sm d-flex align-items-center gap-2" onclick="window.print()">
           <i class="fa-solid fa-print"></i>
-          <span>Print / Save as PDF</span>
+          <span>Print</span>
+        </button>
+        <button type="button" id="btnDownloadPdf" class="btn btn-success rounded-pill px-4 py-1 btn-sm fw-bold shadow-sm d-flex align-items-center gap-2" onclick="downloadInvoicePDF()">
+          <i class="fa-solid fa-file-arrow-down"></i>
+          <span>Download PDF</span>
         </button>
       </div>
 
@@ -565,7 +652,7 @@ $autoprint = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
             <strong>Important Policy:</strong> Check-in time is 01:00 PM and Check-out is 11:00 AM. Please present this invoice receipt at the resort reception desk upon arrival.
           </div>
           <div class="mt-2 text-success fw-bold" style="font-size: 0.8rem;">
-            &hearts; Thank you for choosing Eco Divine Beach Resort, Saint Martin!
+            <i class="fa-solid fa-heart text-danger me-1"></i> Thank you for choosing Eco Divine Beach Resort, Saint Martin!
           </div>
         </div>
         <div class="col-5 text-end">
@@ -583,15 +670,55 @@ $autoprint = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
 
   </div> <!-- /.invoice-paper-sheet -->
 
-  <?php if ($autoprint): ?>
-    <script>
+  <!-- Client-side PDF Generation Bundle -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <script>
+    function downloadInvoicePDF() {
+      const btn = document.getElementById('btnDownloadPdf');
+      const origHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Generating PDF...';
+        btn.disabled = true;
+      }
+
+      const element = document.getElementById('invoiceSheet');
+      const opt = {
+        margin:       [6, 6, 6, 6],
+        filename:     '<?= $invoice_code ?>-EcoDivineResort.pdf',
+        image:        { type: 'jpeg', quality: 0.98 },
+        html2canvas:  { scale: 2, useCORS: true, logging: false },
+        jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
+      };
+
+      html2pdf().set(opt).from(element).save().then(function() {
+        if (btn) {
+          btn.innerHTML = origHtml;
+          btn.disabled = false;
+        }
+      }).catch(function(err) {
+        console.error('PDF generation error, fallback to print:', err);
+        if (btn) {
+          btn.innerHTML = origHtml;
+          btn.disabled = false;
+        }
+        window.print();
+      });
+    }
+
+    <?php if ($autoDownload): ?>
+      window.addEventListener('DOMContentLoaded', function() {
+        setTimeout(function() {
+          downloadInvoicePDF();
+        }, 700);
+      });
+    <?php elseif ($autoprint): ?>
       window.addEventListener('DOMContentLoaded', function() {
         setTimeout(function() {
           window.print();
         }, 500);
       });
-    </script>
-  <?php endif; ?>
+    <?php endif; ?>
+  </script>
 
 </body>
 </html>

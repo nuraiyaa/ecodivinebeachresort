@@ -146,7 +146,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_booking
 
                     // Dispatch Email if enabled
                     if (($intSettings['email_on_booking_confirm'] ?? '1') === '1' && !empty($cust_email) && filter_var($cust_email, FILTER_VALIDATE_EMAIL)) {
-                        $invUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . dirname($_SERVER['PHP_SELF'] ?? '') . "/invoice.php?id=" . $new_booking_id;
+                        $invUrl = generateInvoiceUrl('booking', $new_booking_id, $cust_phone, ['download' => '1']);
                         $htmlBody = buildBookingConfirmationEmailHtml([
                             'guest_name'       => $cust_name,
                             'booking_id'       => $b_code,
@@ -248,7 +248,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_confirm_bookin
 
             // Dispatch Email if enabled
             if (($intSettings['email_on_booking_confirm'] ?? '1') === '1' && !empty($curr_b['customer_email']) && filter_var($curr_b['customer_email'], FILTER_VALIDATE_EMAIL)) {
-                $invUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . dirname($_SERVER['PHP_SELF'] ?? '') . "/invoice.php?id=" . $booking_id;
+                $invUrl = generateInvoiceUrl('booking', $booking_id, $curr_b['customer_phone'], ['download' => '1']);
                 $htmlBody = buildBookingConfirmationEmailHtml([
                     'guest_name'       => $curr_b['customer_name'],
                     'booking_id'       => $b_code,

@@ -441,6 +441,64 @@ function sendResortEmail($toEmail, $toName, $subject, $htmlBody, $plainBody = ''
 }
 
 /**
+ * Invoice Access Security & Token Helpers
+ */
+function getInvoiceSecret() {
+    return 'ecodivine_resort_secure_invoice_token_salt_2026';
+}
+
+function generateInvoiceToken($id, $phone = '') {
+    $secret = getInvoiceSecret();
+    $cleanPhone = preg_replace('/[^0-9]/', '', (string)$phone);
+    return substr(hash_hmac('sha256', "invoice_{$id}_{$cleanPhone}", $secret), 0, 24);
+}
+
+function verifyInvoiceToken($id, $phone, $token) {
+    if (empty($token) || !is_string($token)) return false;
+    $expected1 = generateInvoiceToken($id, $phone);
+    if (hash_equals($expected1, $token)) return true;
+    $expected2 = generateInvoiceToken($id, '');
+    return hash_equals($expected2, $token);
+}
+
+/**
+ * Generate fully qualified public URL for invoice viewing and downloading
+ */
+function generateInvoiceUrl($type, $id, $phone = '', $extraParams = []) {
+    $isHttps = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ||
+               (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
+    $proto = $isHttps ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+
+    $scriptDir = dirname($_SERVER['PHP_SELF'] ?? '/');
+    $scriptDir = str_replace('\\', '/', $scriptDir);
+    $scriptDir = rtrim($scriptDir, '/');
+
+    if (PHP_SAPI === 'cli' || preg_match('/^[A-Za-z]:/', $scriptDir)) {
+        $adminPath = '/admin';
+    } elseif (str_ends_with($scriptDir, '/admin')) {
+        $adminPath = $scriptDir;
+    } else {
+        $adminPath = $scriptDir . '/admin';
+    }
+
+    $token = generateInvoiceToken($id, $phone);
+    $query = [];
+    if ($type === 'customer') {
+        $query['customer_id'] = intval($id);
+    } else {
+        $query['id'] = intval($id);
+    }
+    $query['token'] = $token;
+
+    foreach ($extraParams as $k => $v) {
+        $query[$k] = $v;
+    }
+
+    return "{$proto}://{$host}{$adminPath}/invoice.php?" . http_build_query($query);
+}
+
+/**
  * Build Branded Booking Confirmation HTML Email
  */
 function buildBookingConfirmationEmailHtml($data) {
@@ -472,7 +530,7 @@ function buildBookingConfirmationEmailHtml($data) {
       <tr>
         <td style="padding:35px 35px 20px;">
           <div style="display:inline-block;background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:30px;padding:6px 16px;font-size:12px;font-weight:700;color:#059669;margin-bottom:18px;">
-            ✓ BOOKING CONFIRMED &bull; #{$bookingId}
+            <span style="display:inline-block;width:14px;height:14px;background-color:#059669;color:#ffffff;border-radius:50%;text-align:center;line-height:14px;font-size:10px;margin-right:5px;font-weight:bold;">&#10003;</span> BOOKING CONFIRMED &bull; #{$bookingId}
           </div>
           <h2 style="margin:0 0 12px;font-size:20px;color:#0f172a;">Dear {$guestName},</h2>
           <p style="margin:0;font-size:14.5px;line-height:1.6;color:#475569;">
@@ -493,14 +551,15 @@ function buildBookingConfirmationEmailHtml($data) {
             <tr><td style="padding:6px 0;font-size:14px;font-weight:700;color:#d97706;">Remaining Due:</td><td align="right" style="padding:6px 0;font-size:16px;font-weight:800;color:#d97706;">৳ {$dueAmount}</td></tr>
           </table>
           <div style="background-color:#fef2f2;border:1px solid #fecaca;border-left:4px solid #ef4444;padding:10px 14px;border-radius:6px;margin:14px 0 0;font-size:13px;color:#991b1b;font-weight:600;">
-            ⚠️ Notice: Advance Booking Money is non-refundable.
+            <span style="display:inline-block;background-color:#ef4444;color:#ffffff;border-radius:50%;width:14px;height:14px;text-align:center;line-height:14px;font-size:10px;margin-right:6px;font-weight:bold;">!</span> Notice: Advance Booking Money is non-refundable.
           </div>
         </td>
       </tr>
       <tr>
         <td align="center" style="padding:0 35px 30px;">
-          <a href="{$invoiceUrl}" target="_blank" style="display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:12px 30px;border-radius:30px;box-shadow:0 4px 12px rgba(5,150,105,0.25);">
-            📄 Download Official Invoice Receipt
+          <a href="{$invoiceUrl}" target="_blank" style="display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:13px 32px;border-radius:30px;box-shadow:0 4px 12px rgba(5,150,105,0.25);">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:7px;display:inline-block;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Download Official Invoice Receipt
           </a>
         </td>
       </tr>
@@ -535,7 +594,7 @@ function buildPaymentReceiptEmailHtml($data) {
     $isPaidFull    = floatval($data['due_amount'] ?? 0) <= 0;
 
     $dueBadge = $isPaidFull 
-        ? '<span style="color:#059669;font-weight:bold;">৳ 0 (PAID IN FULL ✓)</span>' 
+        ? '<span style="color:#059669;font-weight:bold;">৳ 0 (PAID IN FULL)</span>' 
         : '<span style="color:#d97706;font-weight:bold;">৳ ' . $dueAmount . '</span>';
 
     return <<<HTML
@@ -555,7 +614,7 @@ function buildPaymentReceiptEmailHtml($data) {
       <tr>
         <td style="padding:35px 35px 20px;">
           <div style="display:inline-block;background-color:#ecfdf5;border:1px solid #6ee7b7;border-radius:30px;padding:6px 14px;font-size:12px;font-weight:700;color:#047857;margin-bottom:16px;">
-            ✓ PAYMENT RECEIVED &bull; #{$bookingId}
+            <span style="display:inline-block;width:14px;height:14px;background-color:#059669;color:#ffffff;border-radius:50%;text-align:center;line-height:14px;font-size:10px;margin-right:5px;font-weight:bold;">&#10003;</span> PAYMENT RECEIVED &bull; #{$bookingId}
           </div>
           <h2 style="margin:0 0 10px;font-size:20px;color:#0f172a;">Dear {$guestName},</h2>
           <p style="margin:0;font-size:14.5px;line-height:1.6;color:#475569;">
@@ -579,8 +638,9 @@ function buildPaymentReceiptEmailHtml($data) {
       </tr>
       <tr>
         <td align="center" style="padding:0 35px 30px;">
-          <a href="{$invoiceUrl}" target="_blank" style="display:inline-block;background-color:#0f172a;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:12px 30px;border-radius:30px;box-shadow:0 4px 12px rgba(15,23,42,0.2);">
-            📄 View / Download Tax Invoice
+          <a href="{$invoiceUrl}" target="_blank" style="display:inline-block;background-color:#0f172a;color:#ffffff;text-decoration:none;font-size:14px;font-weight:700;padding:13px 32px;border-radius:30px;box-shadow:0 4px 12px rgba(15,23,42,0.2);">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:7px;display:inline-block;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            View / Download Tax Invoice
           </a>
         </td>
       </tr>
@@ -597,3 +657,4 @@ function buildPaymentReceiptEmailHtml($data) {
 </html>
 HTML;
 }
+

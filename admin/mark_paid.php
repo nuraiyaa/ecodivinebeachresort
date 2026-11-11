@@ -197,7 +197,7 @@ if ($send_sms && !empty($cPhone)) {
 // Automated Payment Receipt Email
 $guestEmail = trim($customer['email'] ?? '');
 if (($intSettings['email_on_mark_paid'] ?? '1') === '1' && !empty($guestEmail) && filter_var($guestEmail, FILTER_VALIDATE_EMAIL)) {
-    $invUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://$_SERVER[HTTP_HOST]" . dirname($_SERVER['PHP_SELF']) . "/invoice.php?customer_id=" . $customer_id;
+    $invUrl = generateInvoiceUrl('customer', $customer_id, $cPhone, ['download' => '1']);
     $emailHtml = buildPaymentReceiptEmailHtml([
         'guest_name'       => $cName,
         'booking_id'       => $cBookingId,
