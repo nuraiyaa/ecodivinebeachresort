@@ -17,7 +17,39 @@ if (!isset($_SESSION['admin_id'])) {
 
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/integrations.php';
+require_once __DIR__ . '/includes/bookings_helper.php';
 date_default_timezone_set('Asia/Dhaka');
+
+// ========== AJAX ENDPOINT FOR BOOKINGS LIST (SEARCH, FILTER, PAGINATION) ========== //
+if (isset($_GET['ajax_bookings_list']) && $_GET['ajax_bookings_list'] === '1') {
+    header('Content-Type: application/json; charset=utf-8');
+    $ajaxFilter = trim($_GET['booking_filter'] ?? 'all');
+    $ajaxSearch = trim($_GET['booking_search'] ?? '');
+    $ajaxPage   = max(1, intval($_GET['booking_page'] ?? 1));
+
+    $pageData = fetchFilteredBookingsPage($conn, $ajaxFilter, $ajaxSearch, $ajaxPage, 100);
+    $counts   = getBookingStatusCounts($conn);
+    $hasFilterOrSearch = ($pageData['filter'] !== 'all' || $pageData['search'] !== '');
+
+    echo json_encode([
+        'success'         => true,
+        'tbody_html'      => renderBookingsTableBodyHtml($pageData['rows'], $hasFilterOrSearch),
+        'pagination_html' => renderBookingsPaginationHtml(
+            $pageData['page'],
+            $pageData['total_pages'],
+            $pageData['total_rows'],
+            $pageData['offset'],
+            count($pageData['rows']),
+            $pageData['filter'],
+            $pageData['search']
+        ),
+        'counts'      => $counts,
+        'total_rows'  => $pageData['total_rows'],
+        'page'        => $pageData['page'],
+        'total_pages' => $pageData['total_pages'],
+    ]);
+    exit;
+}
 
 // ========== HANDLE ADMIN MAKE BOOKING POST ========== //
 $booking_msg = $_GET['msg'] ?? '';
@@ -674,11 +706,12 @@ if ($cottagesRes) {
 $cottageInactiveCount = $totalCottages - $cottageActiveCount;
 
 // Total Bookings & Status
-$totalBookings = (int)($conn->query("SELECT COUNT(*) as c FROM bookings")->fetch_assoc()['c'] ?? 0);
-$pendingRequests = (int)($conn->query("SELECT COUNT(*) as c FROM bookings WHERE status='pending'")->fetch_assoc()['c'] ?? 0);
-$confirmedBookings = (int)($conn->query("SELECT COUNT(*) as c FROM bookings WHERE status='accepted'")->fetch_assoc()['c'] ?? 0);
-$cancelledBookings = (int)($conn->query("SELECT COUNT(*) as c FROM bookings WHERE status='cancelled'")->fetch_assoc()['c'] ?? 0);
-$refundedBookingsCount = (int)($conn->query("SELECT COUNT(*) as c FROM bookings WHERE status='cancelled' AND (refund_amount > 0 OR cancellation_fee > 0)")->fetch_assoc()['c'] ?? 0);
+$bookingCounts         = getBookingStatusCounts($conn);
+$totalBookings         = $bookingCounts['all'];
+$pendingRequests       = $bookingCounts['pending'];
+$confirmedBookings     = $bookingCounts['accepted'];
+$cancelledBookings     = $bookingCounts['cancelled'];
+$refundedBookingsCount = $bookingCounts['refunded'];
 
 // Total Customers
 $totalCustomers = (int)($conn->query("SELECT COUNT(*) as c FROM customers")->fetch_assoc()['c'] ?? 0);
@@ -697,39 +730,19 @@ $partialCount     = (int)($conn->query("SELECT COUNT(*) c FROM customers WHERE a
 $totalComplaints = (int)($conn->query("SELECT COUNT(*) as c FROM complaints")->fetch_assoc()['c'] ?? 0);
 
 // ========== DATA LISTS ========== //
-// 1. All Bookings (from website & admin, with cottage details & accepted_by)
-$bookingsRes = $conn->query("
-    SELECT b.*, 
-           COALESCE(
-               (SELECT GROUP_CONCAT(c2.title ORDER BY c2.title SEPARATOR ', ')
-                FROM booking_cottages bc2 
-                JOIN cottages c2 ON bc2.cottage_id = c2.id 
-                WHERE bc2.booking_id = b.id),
-               c.title,
-               'Resort Cottage'
-           ) AS cottage_title,
-           COALESCE(
-               (SELECT COUNT(DISTINCT bc3.cottage_id)
-                FROM booking_cottages bc3 
-                WHERE bc3.booking_id = b.id),
-               1
-           ) AS cottage_count,
-           c.price AS cottage_price, 
-           c.weekend_price, 
-           c.is_weekend, 
-           a.name AS accepted_by_name 
-    FROM bookings b 
-    LEFT JOIN cottages c ON b.cottage_id = c.id 
-    LEFT JOIN admins a ON b.accepted_by = a.id 
-    ORDER BY b.id DESC 
-    LIMIT 200
-");
-$allBookings = [];
-if ($bookingsRes) {
-    while ($row = $bookingsRes->fetch_assoc()) {
-        $allBookings[] = $row;
-    }
-}
+// 1. All Bookings (Server-side search, filter & pagination - 100 per page)
+$bookingFilter = trim($_GET['booking_filter'] ?? 'all');
+$bookingSearch = trim($_GET['booking_search'] ?? '');
+$bookingPage   = max(1, intval($_GET['booking_page'] ?? 1));
+
+$bookingPageData   = fetchFilteredBookingsPage($conn, $bookingFilter, $bookingSearch, $bookingPage, 100);
+$allBookings       = $bookingPageData['rows'];
+$totalBookingRows  = $bookingPageData['total_rows'];
+$totalBookingPages = $bookingPageData['total_pages'];
+$bookingPage       = $bookingPageData['page'];
+$bookingOffset     = $bookingPageData['offset'];
+$bookingFilter     = $bookingPageData['filter'];
+$bookingSearch     = $bookingPageData['search'];
 
 // 2. Financial Ledger & Earnings (with Pagination & Filter - 25 per page)
 $earnPerPage = 25;
@@ -1614,35 +1627,47 @@ require __DIR__ . '/includes/header.php';
       <div class="px-4 pt-3 pb-2 bg-light border-bottom d-flex align-items-center justify-content-between flex-wrap gap-2">
         <div class="d-flex align-items-center gap-2 flex-wrap">
           <span class="small text-muted fw-bold">Filter By Status:</span>
-          <button type="button" class="btn btn-sm btn-white border rounded-pill active px-3 booking-status-pill" onclick="filterBookingsTable('all', this)">
-            All (<?= count($allBookings) ?>)
+          <button type="button" id="pill-booking-all" class="btn btn-sm btn-white border rounded-pill <?= ($bookingFilter === 'all') ? 'active' : '' ?> px-3 booking-status-pill" onclick="filterBookingsTable('all', this)">
+            All (<span class="booking-count-val"><?= $totalBookings ?></span>)
           </button>
-          <button type="button" class="btn btn-sm btn-white border rounded-pill text-warning fw-bold px-3 booking-status-pill" onclick="filterBookingsTable('pending', this)">
-            <i class="fa-solid fa-clock me-1"></i> Pending (<?= $pendingRequests ?>)
+          <button type="button" id="pill-booking-pending" class="btn btn-sm btn-white border rounded-pill text-warning fw-bold <?= ($bookingFilter === 'pending') ? 'active' : '' ?> px-3 booking-status-pill" onclick="filterBookingsTable('pending', this)">
+            <i class="fa-solid fa-clock me-1"></i> Pending (<span class="booking-count-val"><?= $pendingRequests ?></span>)
           </button>
-          <button type="button" class="btn btn-sm btn-white border rounded-pill text-success fw-bold px-3 booking-status-pill" onclick="filterBookingsTable('accepted', this)">
-            <i class="fa-solid fa-check me-1"></i> Confirmed (<?= $confirmedBookings ?>)
+          <button type="button" id="pill-booking-accepted" class="btn btn-sm btn-white border rounded-pill text-success fw-bold <?= ($bookingFilter === 'accepted') ? 'active' : '' ?> px-3 booking-status-pill" onclick="filterBookingsTable('accepted', this)">
+            <i class="fa-solid fa-check me-1"></i> Confirmed (<span class="booking-count-val"><?= $confirmedBookings ?></span>)
           </button>
-          <button type="button" class="btn btn-sm btn-white border rounded-pill text-danger px-3 booking-status-pill" onclick="filterBookingsTable('cancelled', this)">
-            <i class="fa-solid fa-xmark me-1"></i> Cancelled (<?= $cancelledBookings ?>)
+          <button type="button" id="pill-booking-cancelled" class="btn btn-sm btn-white border rounded-pill text-danger <?= ($bookingFilter === 'cancelled') ? 'active' : '' ?> px-3 booking-status-pill" onclick="filterBookingsTable('cancelled', this)">
+            <i class="fa-solid fa-xmark me-1"></i> Cancelled (<span class="booking-count-val"><?= $cancelledBookings ?></span>)
           </button>
-          <button type="button" class="btn btn-sm btn-white border rounded-pill text-info fw-bold px-3 booking-status-pill" onclick="filterBookingsTable('refunded', this)">
-            <i class="fa-solid fa-rotate-left me-1"></i> Refunded (<?= $refundedBookingsCount ?>)
+          <button type="button" id="pill-booking-refunded" class="btn btn-sm btn-white border rounded-pill text-info fw-bold <?= ($bookingFilter === 'refunded') ? 'active' : '' ?> px-3 booking-status-pill" onclick="filterBookingsTable('refunded', this)">
+            <i class="fa-solid fa-rotate-left me-1"></i> Refunded (<span class="booking-count-val"><?= $refundedBookingsCount ?></span>)
           </button>
           <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill px-3 shadow-sm" onclick="openRefundHistoryModal()">
             <i class="fa-solid fa-clock-rotate-left me-1 text-primary"></i> Refund History
           </button>
         </div>
 
-        <!-- Search Input -->
-        <div style="min-width: 240px;">
-          <input type="text" id="bookingSearchInput" class="form-control form-control-sm rounded-pill" placeholder="🔍 Search guest, phone, cottage..." onkeyup="searchBookingsTable()">
+        <!-- Search Input (Live Server + Instant Client Filter) -->
+        <div class="input-group input-group-sm" style="width: 280px;">
+          <span class="input-group-text bg-white border-end-0 text-muted rounded-start-pill ps-3">
+            <i class="fa-solid fa-magnifying-glass"></i>
+          </span>
+          <input type="text" id="bookingSearchInput" class="form-control border-start-0 border-end-0 <?= empty($bookingSearch) ? 'rounded-end-pill' : '' ?>"
+                 placeholder="Search guest, phone, ID, cottage..."
+                 value="<?= htmlspecialchars($bookingSearch) ?>"
+                 oninput="searchBookingsTable()"
+                 onkeydown="if(event.key==='Enter'){ event.preventDefault(); fetchBookingsPage(1); }">
+          <button type="button" id="btnClearBookingSearch"
+                  class="btn btn-white bg-white border border-start-0 text-muted rounded-end-pill <?= empty($bookingSearch) ? 'd-none' : '' ?>"
+                  onclick="clearBookingsSearch()" title="Clear Search">
+            <i class="fa-solid fa-circle-xmark"></i>
+          </button>
         </div>
       </div>
 
       <!-- Main Bookings Table -->
       <div class="table-responsive">
-        <table class="table table-dark-custom align-middle" id="masterBookingsTable">
+        <table class="table table-dark-custom align-middle mb-0" id="masterBookingsTable">
           <thead>
             <tr>
               <th>ID</th>
@@ -1654,247 +1679,15 @@ require __DIR__ . '/includes/header.php';
               <th>Actions</th>
             </tr>
           </thead>
-          <tbody>
-            <?php if (empty($allBookings)): ?>
-              <tr>
-                <td colspan="7" class="text-center py-5 text-muted">
-                  No bookings found. Use "Make Booking for Guest" to create a new reservation!
-                </td>
-              </tr>
-            <?php else: ?>
-              <?php foreach($allBookings as $b): 
-                $status = $b['status'];
-                $statusClass = ($status === 'accepted') ? 'status-badge-accepted' : (($status === 'cancelled') ? 'status-badge-cancelled' : 'status-badge-pending');
-                $statusLabel = ($status === 'accepted') ? 'Confirmed' : ucfirst($status);
-                
-                // Calculate nights safely with fallbacks
-                $cinStr = (!empty($b['check_in']) && $b['check_in'] !== '0000-00-00') ? $b['check_in'] : date('Y-m-d');
-                $coutStr = (!empty($b['check_out']) && $b['check_out'] !== '0000-00-00') ? $b['check_out'] : date('Y-m-d', strtotime($cinStr . ' +1 day'));
-
-                try {
-                    $cin = new DateTime($cinStr);
-                    $cout = new DateTime($coutStr);
-                    if ($cout > $cin) {
-                        $diff = $cin->diff($cout)->days;
-                        $nights = max(1, $diff);
-                    } else {
-                        $nights = 1;
-                        $coutStr = date('Y-m-d', strtotime($cinStr . ' +1 day'));
-                    }
-                } catch (Exception $e) {
-                    $nights = 1;
-                    $coutStr = date('Y-m-d', strtotime($cinStr . ' +1 day'));
-                }
-
-                // Nightly price based on weekend rate if active
-                $effectiveRate = ((int)($b['is_weekend'] ?? 0) === 1 && !empty($b['weekend_price'])) ? floatval($b['weekend_price']) : floatval($b['cottage_price'] ?? 0);
-                
-                // Total calculation: if total_amount > 0 in database use it, else nights * effectiveRate
-                $dbTotal = floatval($b['total_amount'] ?? 0);
-                $calcTotal = ($dbTotal > 0) ? $dbTotal : ($effectiveRate * $nights);
-                
-                $adv = floatval($b['advance_amount'] ?? 0);
-                $disc = floatval($b['discount_amount'] ?? 0);
-                
-                // Due calculation
-                if (isset($b['due_amount']) && floatval($b['due_amount']) > 0) {
-                    $due = floatval($b['due_amount']);
-                } else {
-                    $due = max(0, $calcTotal - $adv - $disc);
-                }
-
-                $refAmt = floatval($b['refund_amount'] ?? 0);
-                $cancFee = floatval($b['cancellation_fee'] ?? 0);
-                $isRefunded = ($refAmt > 0 || $cancFee > 0);
-
-                $modalPayload = [
-                  'id' => (int)$b['id'],
-                  'customer_name' => $b['customer_name'] ?? '',
-                  'customer_phone' => $b['customer_phone'] ?? '',
-                  'customer_email' => $b['customer_email'] ?? '',
-                  'cottage_title' => $b['cottage_title'] ?? 'Resort Cottage',
-                  'cottage_count' => (int)($b['cottage_count'] ?? 1),
-                  'check_in' => $cinStr,
-                  'check_out' => $coutStr,
-                  'nights' => $nights,
-                  'effective_rate' => $effectiveRate,
-                  'calculated_total' => $calcTotal,
-                  'advance_amount' => $adv,
-                  'discount_amount' => $disc,
-                  'due_amount' => $due,
-                  'payment_method' => $b['payment_method'] ?? 'bKash (Personal / Merchant)',
-                  'notes' => $b['notes'] ?? '',
-                  'status' => $status
-                ];
-
-                $cancelPayload = [
-                  'id' => (int)$b['id'],
-                  'b_code' => 'ECO' . str_pad($b['id'], 4, '0', STR_PAD_LEFT),
-                  'customer_name' => $b['customer_name'] ?? 'Guest',
-                  'customer_phone' => $b['customer_phone'] ?? '',
-                  'customer_email' => $b['customer_email'] ?? '',
-                  'cottage_title' => $b['cottage_title'] ?? 'Resort Cottage',
-                  'cottage_count' => (int)($b['cottage_count'] ?? 1),
-                  'check_in' => $cinStr,
-                  'check_out' => $coutStr,
-                  'nights' => $nights,
-                  'effective_rate' => $effectiveRate,
-                  'calculated_total' => $calcTotal,
-                  'advance_amount' => $adv,
-                  'discount_amount' => $disc,
-                  'due_amount' => $due,
-                  'payment_method' => $b['payment_method'] ?? 'bKash (Personal / Merchant)',
-                  'status' => $status,
-                  'refund_amount' => $refAmt,
-                  'cancellation_fee' => $cancFee,
-                  'refund_method' => $b['refund_method'] ?? 'bKash (Personal / Merchant)',
-                  'refund_trx_id' => $b['refund_trx_id'] ?? ''
-                ];
-              ?>
-                <tr class="booking-row" id="booking-row-<?= $b['id'] ?>" data-status="<?= htmlspecialchars($status) ?>" data-refunded="<?= $isRefunded ? '1' : '0' ?>" data-booking-json='<?= json_encode($cancelPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>'>
-                  <td><strong>#<?= $b['id'] ?></strong></td>
-                  <td>
-                    <div class="fw-bold text-dark"><?= htmlspecialchars($b['cottage_title'] ?? 'Resort Cottage') ?></div>
-                    <?php if (($b['cottage_count'] ?? 1) > 1): ?>
-                      <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25" style="font-size:0.72rem;">
-                        <i class="fa-solid fa-hotel me-1"></i><?= $b['cottage_count'] ?> Cottages
-                      </span>
-                    <?php endif; ?>
-                    <small class="text-muted"><i class="fa-solid fa-tag me-1"></i>৳ <?= number_format($effectiveRate) ?>/night</small>
-                  </td>
-                  <td>
-                    <div class="fw-bold text-dark"><?= htmlspecialchars($b['customer_name']) ?></div>
-                    <div><a href="tel:<?= htmlspecialchars($b['customer_phone']) ?>" class="text-success fw-medium text-decoration-none"><i class="fa-solid fa-phone me-1"></i><?= htmlspecialchars($b['customer_phone']) ?></a></div>
-                    <?php if(!empty($b['customer_email'])): ?>
-                      <small class="text-muted"><i class="fa-solid fa-envelope me-1"></i><?= htmlspecialchars($b['customer_email']) ?></small>
-                    <?php endif; ?>
-                  </td>
-                  <td>
-                    <div class="small mb-1">
-                      <span class="text-success fw-semibold"><i class="fa-solid fa-calendar-check me-1"></i><?= htmlspecialchars($cinStr) ?></span> &rarr;
-                      <span class="text-danger fw-semibold"><i class="fa-solid fa-calendar-xmark me-1"></i><?= htmlspecialchars($coutStr) ?></span>
-                    </div>
-                    <span class="badge bg-light text-muted border"><?= $nights ?> Night<?= ($nights > 1 ? 's' : '') ?></span>
-                  </td>
-                  <td>
-                    <?php if ($status === 'cancelled'): ?>
-                      <div class="text-danger fw-semibold" style="font-size: 0.88rem;"><i class="fa-solid fa-ban me-1"></i>Cancelled</div>
-                      <?php if($refAmt > 0): ?>
-                        <div class="small text-info fw-semibold mt-1">
-                          <i class="fa-solid fa-arrow-rotate-left me-1"></i>Refunded: ৳ <?= number_format($refAmt, 2) ?>
-                        </div>
-                      <?php endif; ?>
-                      <?php if($cancFee > 0): ?>
-                        <div class="small text-muted" style="font-size: 0.72rem;">
-                          <i class="fa-solid fa-receipt me-1"></i>Fee Retained: ৳ <?= number_format($cancFee, 2) ?>
-                        </div>
-                      <?php endif; ?>
-                      <?php if(!empty($b['refund_method'])): ?>
-                        <div class="mt-1">
-                          <span class="badge bg-light text-secondary border" style="font-size: 0.68rem;">
-                            <i class="fa-solid fa-wallet me-1 text-info"></i><?= htmlspecialchars($b['refund_method']) ?>
-                            <?= !empty($b['refund_trx_id']) ? ' (' . htmlspecialchars($b['refund_trx_id']) . ')' : '' ?>
-                          </span>
-                        </div>
-                      <?php endif; ?>
-                    <?php else: ?>
-                      <div class="text-dark fw-bold" style="font-size: 0.95rem;">৳ <?= number_format($calcTotal, 2) ?></div>
-                      <div class="small">
-                        <span class="text-success fw-semibold"><i class="fa-solid fa-arrow-down me-1"></i>Collected: ৳ <?= number_format($adv, 2) ?></span>
-                      </div>
-                      <?php if($due > 0): ?>
-                        <div class="small mt-1">
-                          <span class="fw-bold" style="color: #d97706 !important;"><i class="fa-solid fa-clock me-1"></i>Due: ৳ <?= number_format($due, 2) ?></span>
-                        </div>
-                      <?php elseif($calcTotal > 0): ?>
-                        <div class="mt-1">
-                          <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 py-0 px-2 fw-semibold" style="font-size: 0.72rem;">
-                            <i class="fa-solid fa-circle-check me-1"></i>Paid in Full
-                          </span>
-                        </div>
-                      <?php endif; ?>
-                      <?php if($disc > 0): ?>
-                        <div class="text-muted small mt-1" style="font-size: 0.72rem;">
-                          <i class="fa-solid fa-tag me-1 text-danger"></i>Disc: ৳ <?= number_format($disc, 2) ?>
-                        </div>
-                      <?php endif; ?>
-                      <?php if(!empty($b['payment_method'])): ?>
-                        <div class="mt-1">
-                          <span class="badge bg-light text-secondary border" style="font-size: 0.7rem;">
-                            <i class="fa-solid fa-wallet me-1 text-muted"></i><?= htmlspecialchars($b['payment_method']) ?>
-                          </span>
-                        </div>
-                      <?php endif; ?>
-                    <?php endif; ?>
-                    <?php if(!empty($b['notes'])): ?>
-                      <div class="text-muted mt-1 text-truncate" style="font-size: 0.7rem; max-width: 175px;" title="<?= htmlspecialchars($b['notes']) ?>">
-                        <i class="fa-solid fa-note-sticky text-warning me-1"></i><?= htmlspecialchars($b['notes']) ?>
-                      </div>
-                    <?php endif; ?>
-                  </td>
-                  <td>
-                    <span class="status-badge <?= $statusClass ?> mb-1">
-                      <?= $statusLabel ?>
-                    </span>
-                    <?php if($status === 'cancelled' && $isRefunded): ?>
-                      <div>
-                        <span class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 py-0 px-2 fw-semibold" style="font-size: 0.72rem;">
-                          <i class="fa-solid fa-rotate-left me-1"></i>Refunded
-                        </span>
-                      </div>
-                    <?php endif; ?>
-                    <?php if(!empty($b['accepted_by_name'])): ?>
-                      <div class="text-muted" style="font-size: 0.72rem;">
-                        <i class="fa-solid fa-user-check me-1"></i>By: <?= htmlspecialchars($b['accepted_by_name']) ?>
-                      </div>
-                    <?php endif; ?>
-                  </td>
-                  <td>
-                    <div class="d-flex align-items-center gap-1 flex-wrap">
-                      <?php if($status === 'pending'): ?>
-                        <!-- Confirm Pending Booking Button (Opens Modal) -->
-                        <button type="button" class="btn btn-sm btn-success rounded-pill px-3 py-1 shadow-sm fw-semibold" onclick='openConfirmModal(<?= json_encode($modalPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                          <i class="fa-solid fa-check me-1"></i> Confirm
-                        </button>
-                        <!-- Cancel & Refund Booking Button -->
-                        <button type="button" class="btn btn-sm btn-outline-danger rounded-pill px-2 py-1 shadow-sm fw-semibold" title="Cancel Booking & Refund" onclick='openCancelRefundModal(<?= json_encode($cancelPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                          <i class="fa-solid fa-ban me-1"></i> Cancel
-                        </button>
-                      <?php elseif($status === 'accepted'): ?>
-                        <span class="text-success small fw-semibold me-1"><i class="fa-solid fa-circle-check"></i> Confirmed</span>
-                        <?php if ($due <= 0 && $calcTotal > 0): ?>
-                          <a href="invoice.php?booking_id=<?= $b['id'] ?>" target="_blank" class="btn btn-sm btn-outline-success rounded-pill px-2 py-1 shadow-sm fw-semibold d-inline-flex align-items-center gap-1" title="Download Official Invoice Receipt">
-                            <i class="fa-solid fa-file-invoice-dollar"></i>
-                            <span>Invoice</span>
-                          </a>
-                        <?php endif; ?>
-                        <button type="button" class="btn btn-sm btn-outline-success rounded-pill px-2 py-1" title="Payment Details / Update" onclick='openConfirmModal(<?= json_encode($modalPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                          <i class="fa-solid fa-file-invoice-dollar me-1"></i> Payment
-                        </button>
-                        <button type="button" class="btn btn-sm btn-outline-danger rounded-pill px-2 py-1 shadow-sm fw-semibold" title="Cancel & Refund Booking" onclick='openCancelRefundModal(<?= json_encode($cancelPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                          <i class="fa-solid fa-ban me-1"></i> Cancel / Refund
-                        </button>
-                      <?php elseif($status === 'cancelled'): ?>
-                        <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill px-2 py-1" title="Re-confirm Booking" onclick='openConfirmModal(<?= json_encode($modalPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                          <i class="fa-solid fa-rotate-left me-1"></i> Re-open
-                        </button>
-                        <?php if ($isRefunded): ?>
-                          <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-2 py-1 shadow-sm fw-semibold" title="View Refund History & Receipt" onclick="openRefundHistoryModal(<?= $b['id'] ?>)">
-                            <i class="fa-solid fa-clock-rotate-left me-1"></i> Refund Log
-                          </button>
-                        <?php elseif ($adv > 0): ?>
-                          <button type="button" class="btn btn-sm btn-outline-warning rounded-pill px-2 py-1 shadow-sm fw-semibold" title="Process Refund for Advance" onclick='openCancelRefundModal(<?= json_encode($cancelPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'>
-                            <i class="fa-solid fa-rotate-left me-1"></i> Refund
-                          </button>
-                        <?php endif; ?>
-                      <?php endif; ?>
-                    </div>
-                  </td>
-                </tr>
-              <?php endforeach; ?>
-            <?php endif; ?>
+          <tbody id="masterBookingsTbody">
+            <?= renderBookingsTableBodyHtml($allBookings, ($bookingFilter !== 'all' || $bookingSearch !== '')) ?>
           </tbody>
         </table>
+      </div>
+
+      <!-- Pagination Footer -->
+      <div id="bookingsPaginationWrap">
+        <?= renderBookingsPaginationHtml($bookingPage, $totalBookingPages, $totalBookingRows, $bookingOffset, count($allBookings), $bookingFilter, $bookingSearch) ?>
       </div>
     </div>
 
@@ -5490,28 +5283,87 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 });
 
-// Active status filter state
-let currentBookingFilter = 'all';
+// Active status filter & pagination state
+let currentBookingFilter = <?= json_encode($bookingFilter) ?>;
+let currentBookingPage   = <?= (int)$bookingPage ?>;
+let bookingSearchTimer   = null;
+let bookingFetchAbort    = null;
+
+function updateBookingPillCounts(counts) {
+  if (!counts) return;
+  const map = {
+    'pill-booking-all': counts.all,
+    'pill-booking-pending': counts.pending,
+    'pill-booking-accepted': counts.accepted,
+    'pill-booking-cancelled': counts.cancelled,
+    'pill-booking-refunded': counts.refunded
+  };
+  Object.keys(map).forEach(id => {
+    const el = document.querySelector('#' + id + ' .booking-count-val');
+    if (el && map[id] !== undefined) el.textContent = map[id];
+  });
+}
+
+function fetchBookingsPage(page) {
+  currentBookingPage = Math.max(1, parseInt(page, 10) || 1);
+  const input = document.getElementById('bookingSearchInput');
+  const term  = input ? input.value.trim() : '';
+  const tbody = document.getElementById('masterBookingsTbody');
+  const pagWrap = document.getElementById('bookingsPaginationWrap');
+
+  if (bookingFetchAbort) {
+    bookingFetchAbort.abort();
+  }
+  bookingFetchAbort = new AbortController();
+
+  if (tbody) {
+    tbody.style.opacity = '0.55';
+  }
+
+  const params = new URLSearchParams({
+    ajax_bookings_list: '1',
+    booking_filter: currentBookingFilter,
+    booking_search: term,
+    booking_page: String(currentBookingPage)
+  });
+
+  fetch('dashboard.php?' + params.toString(), { signal: bookingFetchAbort.signal })
+    .then(res => res.json())
+    .then(data => {
+      if (tbody) {
+        tbody.style.opacity = '1';
+        if (data && data.success) {
+          tbody.innerHTML = data.tbody_html;
+        }
+      }
+      if (pagWrap && data && data.success) {
+        pagWrap.innerHTML = data.pagination_html;
+      }
+      if (data && data.counts) {
+        updateBookingPillCounts(data.counts);
+      }
+
+      // Sync URL cleanly without page reload
+      const url = new URL(window.location.href);
+      if (currentBookingFilter !== 'all') url.searchParams.set('booking_filter', currentBookingFilter);
+      else url.searchParams.delete('booking_filter');
+      if (term) url.searchParams.set('booking_search', term);
+      else url.searchParams.delete('booking_search');
+      if (currentBookingPage > 1) url.searchParams.set('booking_page', String(currentBookingPage));
+      else url.searchParams.delete('booking_page');
+      url.hash = 'view-bookings';
+      window.history.replaceState({}, '', url.toString());
+    })
+    .catch(err => {
+      if (err && err.name === 'AbortError') return;
+      if (tbody) tbody.style.opacity = '1';
+      console.error('Failed to fetch bookings:', err);
+    });
+}
 
 // Filter Bookings Table by Status (All, Pending, Confirmed, Cancelled, Refunded)
 function filterBookingsTable(status, btnEl) {
   currentBookingFilter = status || 'all';
-  const rows = document.querySelectorAll('.booking-row');
-  
-  rows.forEach(row => {
-    const rowStatus = row.getAttribute('data-status');
-    const isRefunded = row.getAttribute('data-refunded') === '1';
-
-    if (currentBookingFilter === 'all') {
-      row.style.display = '';
-    } else if (currentBookingFilter === 'refunded') {
-      row.style.display = isRefunded ? '' : 'none';
-    } else if (rowStatus === currentBookingFilter) {
-      row.style.display = '';
-    } else {
-      row.style.display = 'none';
-    }
-  });
 
   // Highlight active pill
   if (btnEl) {
@@ -5520,14 +5372,30 @@ function filterBookingsTable(status, btnEl) {
     });
     btnEl.classList.add('active');
   }
+
+  // Fetch matching rows from server across ALL bookings
+  fetchBookingsPage(1);
 }
 
-// Search Filter in Bookings Table
+// Live Search Filter in Bookings Table (instant client preview + debounced full DB search)
 function searchBookingsTable() {
   const input = document.getElementById('bookingSearchInput');
-  const filter = input ? input.value.toLowerCase().trim() : '';
-  const rows = document.querySelectorAll('#masterBookingsTable tbody tr.booking-row');
+  const rawVal = input ? input.value : '';
+  const filter = rawVal.toLowerCase().trim();
+  const clearBtn = document.getElementById('btnClearBookingSearch');
 
+  if (clearBtn) {
+    if (filter.length > 0) {
+      clearBtn.classList.remove('d-none');
+      if (input) input.classList.remove('rounded-end-pill');
+    } else {
+      clearBtn.classList.add('d-none');
+      if (input) input.classList.add('rounded-end-pill');
+    }
+  }
+
+  // Instant visual filter on currently loaded rows
+  const rows = document.querySelectorAll('#masterBookingsTable tbody tr.booking-row');
   rows.forEach(row => {
     const text = row.textContent.toLowerCase();
     const rowStatus = row.getAttribute('data-status');
@@ -5543,6 +5411,24 @@ function searchBookingsTable() {
       row.style.display = 'none';
     }
   });
+
+  // Debounced full database search so bookings beyond page 1 are always found
+  clearTimeout(bookingSearchTimer);
+  bookingSearchTimer = setTimeout(() => {
+    fetchBookingsPage(1);
+  }, 300);
+}
+
+function clearBookingsSearch() {
+  const input = document.getElementById('bookingSearchInput');
+  if (input) {
+    input.value = '';
+    input.classList.add('rounded-end-pill');
+  }
+  const clearBtn = document.getElementById('btnClearBookingSearch');
+  if (clearBtn) clearBtn.classList.add('d-none');
+  clearTimeout(bookingSearchTimer);
+  fetchBookingsPage(1);
 }
 
 // ========================================================
