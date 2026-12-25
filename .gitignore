@@ -35,6 +35,7 @@ yarn-error.log*
 *.key
 *.cert
 admin/includes/db.local.php
+admin/includes/maintenance_state.json
 
 # Temporary and backup files
 *.tmp

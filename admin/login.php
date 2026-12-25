@@ -1,6 +1,8 @@
 <?php
 // admin/login.php
 // Pure White & Simple, Gorgeous Admin Portal Login with Advanced Security
+require_once __DIR__ . '/includes/maintenance_helper.php';
+enforceMaintenanceIfActive();
 
 // 1. Secure Session Setup
 if (session_status() === PHP_SESSION_NONE) {

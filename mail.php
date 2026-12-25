@@ -1,4 +1,7 @@
 <?php
+require_once __DIR__ . '/admin/includes/maintenance_helper.php';
+enforceMaintenanceIfActive(true);
+
 require __DIR__ . '/admin/includes/db.php';
 error_reporting(E_ALL);
 ini_set('display_errors', 1);

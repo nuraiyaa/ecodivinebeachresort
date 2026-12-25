@@ -1,4 +1,7 @@
 <?php
+require_once __DIR__ . '/admin/includes/maintenance_helper.php';
+enforceMaintenanceIfActive();
+
 // Determine current page for active nav highlight
 $current_page = basename($_SERVER['PHP_SELF']);
 ?>

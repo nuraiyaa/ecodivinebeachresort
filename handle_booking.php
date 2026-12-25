@@ -1,5 +1,8 @@
 <?php
 // handle_booking.php - Guest Booking Request Handler for Eco Divine Beach Resort
+require_once __DIR__ . '/admin/includes/maintenance_helper.php';
+enforceMaintenanceIfActive(true);
+
 header('Content-Type: application/json; charset=utf-8');
 
 // Include DB

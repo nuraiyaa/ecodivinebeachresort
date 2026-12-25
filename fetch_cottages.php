@@ -1,5 +1,8 @@
 <?php
 // fetch_cottages.php
+require_once __DIR__ . '/admin/includes/maintenance_helper.php';
+enforceMaintenanceIfActive(true);
+
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
 header('Content-Type: application/json; charset=utf-8');
