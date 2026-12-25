@@ -1,8 +1,8 @@
 <?php
 // admin/includes/maintenance_helper.php
 // Standalone site maintenance (downtime ON/OFF) state manager and guard.
-// Intentionally requires zero database queries so public pages and the login page
-// remain reliably blocked even during server or database maintenance.
+// Intentionally requires zero database queries during public enforcement so public pages
+// and the login page remain reliably blocked even during server or database maintenance.
 
 if (!defined('ECO_MAINTENANCE_HELPER_LOADED')) {
     define('ECO_MAINTENANCE_HELPER_LOADED', true);
@@ -24,10 +24,11 @@ function getMaintenanceStateFilePath(): string
 function getDefaultMaintenanceState(): array
 {
     return [
-        'enabled'    => false,
-        'message'    => ECO_DEFAULT_DOWNTIME_MESSAGE,
-        'updated_at' => null,
-        'updated_by' => null,
+        'enabled'       => false,
+        'message'       => ECO_DEFAULT_DOWNTIME_MESSAGE,
+        'updated_at'    => null,
+        'updated_by'    => null,
+        'cached_admins' => [],
     ];
 }
 
@@ -58,6 +59,10 @@ function getMaintenanceState(): array
     $msg = trim((string)($state['message'] ?? ''));
     $state['message'] = $msg !== '' ? $msg : ECO_DEFAULT_DOWNTIME_MESSAGE;
 
+    if (!is_array($state['cached_admins'])) {
+        $state['cached_admins'] = [];
+    }
+
     return $state;
 }
 
@@ -67,10 +72,11 @@ function getMaintenanceState(): array
 function saveMaintenanceState(array $state): bool
 {
     $merged = array_merge(getDefaultMaintenanceState(), [
-        'enabled'    => !empty($state['enabled']),
-        'message'    => trim((string)($state['message'] ?? '')) ?: ECO_DEFAULT_DOWNTIME_MESSAGE,
-        'updated_at' => $state['updated_at'] ?? null,
-        'updated_by' => $state['updated_by'] ?? null,
+        'enabled'       => !empty($state['enabled']),
+        'message'       => trim((string)($state['message'] ?? '')) ?: ECO_DEFAULT_DOWNTIME_MESSAGE,
+        'updated_at'    => $state['updated_at'] ?? null,
+        'updated_by'    => $state['updated_by'] ?? null,
+        'cached_admins' => is_array($state['cached_admins'] ?? null) ? $state['cached_admins'] : [],
     ]);
 
     $json = json_encode($merged, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -80,6 +86,46 @@ function saveMaintenanceState(array $state): bool
 
     $file = getMaintenanceStateFilePath();
     return @file_put_contents($file, $json . PHP_EOL, LOCK_EX) !== false;
+}
+
+/**
+ * Cache hashed admin credentials into maintenance_state.json so a logged-out admin
+ * can still sign in via /admin/maintenance.php even if MySQL is temporarily down.
+ */
+function syncCachedAdminsToMaintenanceState($conn): void
+{
+    if (!($conn instanceof mysqli)) {
+        return;
+    }
+
+    try {
+        $res = $conn->query("SELECT id, name, username, email, password, role FROM admins ORDER BY id ASC");
+        if (!$res) {
+            return;
+        }
+
+        $admins = [];
+        while ($row = $res->fetch_assoc()) {
+            if (!empty($row['password'])) {
+                $admins[] = [
+                    'id'       => (int)$row['id'],
+                    'name'     => (string)($row['name'] ?? 'Admin'),
+                    'username' => (string)($row['username'] ?? ''),
+                    'email'    => (string)($row['email'] ?? ''),
+                    'password' => (string)$row['password'],
+                    'role'     => (string)($row['role'] ?? 'admin'),
+                ];
+            }
+        }
+
+        if (!empty($admins)) {
+            $state = getMaintenanceState();
+            $state['cached_admins'] = $admins;
+            saveMaintenanceState($state);
+        }
+    } catch (Throwable $e) {
+        // Non-fatal background sync
+    }
 }
 
 /**
