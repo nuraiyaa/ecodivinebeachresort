@@ -1,8 +1,8 @@
 <?php
 // admin/includes/maintenance_helper.php
 // Standalone site maintenance (downtime ON/OFF) state manager and guard.
-// Intentionally works without requiring an active database connection so public pages
-// and the admin login page remain cleanly blocked even during database/server maintenance.
+// Intentionally requires zero database queries so public pages and the login page
+// remain reliably blocked even during server or database maintenance.
 
 if (!defined('ECO_MAINTENANCE_HELPER_LOADED')) {
     define('ECO_MAINTENANCE_HELPER_LOADED', true);
@@ -24,12 +24,10 @@ function getMaintenanceStateFilePath(): string
 function getDefaultMaintenanceState(): array
 {
     return [
-        'enabled'             => false,
-        'message'             => ECO_DEFAULT_DOWNTIME_MESSAGE,
-        'updated_at'          => null,
-        'updated_by'          => null,
-        'custom_password_hash'=> null,
-        'cached_admin_hashes' => [],
+        'enabled'    => false,
+        'message'    => ECO_DEFAULT_DOWNTIME_MESSAGE,
+        'updated_at' => null,
+        'updated_by' => null,
     ];
 }
 
@@ -60,10 +58,6 @@ function getMaintenanceState(): array
     $msg = trim((string)($state['message'] ?? ''));
     $state['message'] = $msg !== '' ? $msg : ECO_DEFAULT_DOWNTIME_MESSAGE;
 
-    if (!is_array($state['cached_admin_hashes'])) {
-        $state['cached_admin_hashes'] = [];
-    }
-
     return $state;
 }
 
@@ -72,10 +66,12 @@ function getMaintenanceState(): array
  */
 function saveMaintenanceState(array $state): bool
 {
-    $merged = array_merge(getDefaultMaintenanceState(), $state);
-    $merged['enabled'] = !empty($merged['enabled']);
-    $msg = trim((string)($merged['message'] ?? ''));
-    $merged['message'] = $msg !== '' ? $msg : ECO_DEFAULT_DOWNTIME_MESSAGE;
+    $merged = array_merge(getDefaultMaintenanceState(), [
+        'enabled'    => !empty($state['enabled']),
+        'message'    => trim((string)($state['message'] ?? '')) ?: ECO_DEFAULT_DOWNTIME_MESSAGE,
+        'updated_at' => $state['updated_at'] ?? null,
+        'updated_by' => $state['updated_by'] ?? null,
+    ]);
 
     $json = json_encode($merged, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     if ($json === false) {
@@ -128,12 +124,10 @@ function renderMaintenanceDowntimePage(?string $customMessage = null): void
   <style>
     :root {
       --bg-start: #06281e;
-      --bg-end: #0d4a36;
       --card-bg: #ffffff;
       --accent: #059669;
       --accent-soft: #ecfdf5;
       --accent-border: #a7f3d0;
-      --warn: #d97706;
       --warn-bg: #fffbeb;
       --warn-border: #fde68a;
       --text-dark: #0f172a;
